@@ -37,7 +37,7 @@ __pkg_uninstall_pkg()
   printf "Uninstalling ${_package} "
   while read _file
   do
-    if ! pkgutil --file-info "${_file}" | grep "^pkgid: " | grep -v "${_package}" >/dev/null
+    if [ -f "${_file}" ] && ! pkgutil --file-info "${_file}" | grep "^pkgid: " | grep -v "${_package}" >/dev/null
     then
       rm -rf "${_file}" && printf "." || {
         printf "E"
