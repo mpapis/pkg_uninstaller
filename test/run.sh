@@ -100,7 +100,7 @@ sudo chflags uchg "$target/stuck"
 check "uninstaller did not fail" fails sudo ./uninstall_stuck.sh
 check "receipt forgotten although removal failed" remembered com.example.stuck
 sudo chflags nouchg "$target/stuck"
-check "uninstaller failed" sudo ./uninstall_stuck.sh
+check "retry failed" sudo "$repo/pkg-uninstall" com.example.stuck
 check "file was not removed by the second run" gone "$target/stuck"
 check "file differing only in case was removed" kept "$target/case_shared"
 check "file shared through /tmp was removed" kept "$tmp/shared_tmp"
