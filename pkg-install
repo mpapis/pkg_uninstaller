@@ -29,24 +29,75 @@ __pkg_install_after()
   rm "${pkg_list_prefix}_before" "${pkg_list_prefix}_after"
 }
 
+# Absolute paths of everything a package installed.
+__pkg_paths()
+{
+  typeset _listing
+  # the x keeps trailing empty lines, a package without files has only those
+  _listing="$(pkgutil --pkg-info "$1" --files "$1" && printf x)" || return
+  # info, empty line, files relative to the install location of the package
+  printf '%s' "${_listing%x}" | awk '
+    !files && /^volume: / {volume = substr($0, 9)}
+    !files && /^location:/ {location = substr($0, 11)}
+    !files {if ($0 == "") files = 1; next}
+    $0 == "" || $0 == "." {next}
+    {
+      path = "/" volume "/" location "/" $0
+      gsub("//+", "/", path)
+      sub("^/(etc|tmp|var)/", "/private&", path)
+      print path
+    }
+    END {exit !files}'
+}
+
 __pkg_uninstall_pkg()
 {
-  typeset _file _package
+  typeset _package _other _path _work _status
   _package="$1"
+  _status=0
+  _work="$(mktemp -d "${TMPDIR:-/tmp}/pkg_uninstall.XXXXXX")" || return
 
   printf "Uninstalling ${_package} "
-  while read _file
-  do
-    if [ -f "${_file}" ] && ! pkgutil --file-info "${_file}" | grep "^pkgid: " | grep -v "${_package}" >/dev/null
-    then
-      rm -rf "${_file}" && printf "." || {
-        printf "E"
-        printf "Can not remove ${_file}\n" >> "uninstall_${_package}.log"
-      }
-    fi
-  done < <(pkgutil --files "${_package}")
-  printf "\n"
-  pkgutil --forget "${_package}"
+
+  # Ask once per package instead of once per file: list what this package
+  # installed, subtract what all other packages installed.
+  if
+    __pkg_paths "${_package}" > "${_work}/own" &&
+    pkgutil --pkgs > "${_work}/packages" &&
+    while read -r _other
+    do
+      [[ "${_other}" == "${_package}" ]] || __pkg_paths "${_other}" || break
+    done < "${_work}/packages" > "${_work}/others" &&
+    [[ -z "${_other}" ]] &&
+    awk 'FILENAME == ARGV[1] {own[$0]; next} {delete own[$0]} END {for (path in own) print path}' \
+      "${_work}/own" "${_work}/others" > "${_work}/unique" &&
+    LC_ALL=C sort -r "${_work}/unique" -o "${_work}/unique"
+  then
+    # reverse order: content comes before its directory
+    while IFS= read -r _path
+    do
+      if [[ -d "${_path}" && ! -L "${_path}" ]]
+      then
+        rmdir "${_path}" 2>/dev/null # keeps directories which are not empty
+      elif [[ -e "${_path}" || -L "${_path}" ]]
+      then
+        rm -f "${_path}" && printf "." || {
+          printf "E"
+          printf "Can not remove ${_path}\n" >> "uninstall_${_package}.log"
+          _status=1
+        }
+      fi
+    done < "${_work}/unique"
+    printf "\n"
+    (( _status )) || pkgutil --forget "${_package}" || _status=1
+  else
+    printf "\nCan not list package files, nothing removed.\n"
+    _status=1
+  fi
+
+  rm -f "${_work}"/*
+  rmdir "${_work}"
+  return ${_status}
 }
 
 __pkg_build_uninstaller()
@@ -61,6 +112,7 @@ __pkg_build_uninstaller()
     then printf "if (( UID )) ; then printf \"pkg_uninstaller: Must be run as root to uninstall this package.\\\n\"; exit 1; fi\n\n";
     fi
 
+    __pkg_extract_function __pkg_paths
     __pkg_extract_function __pkg_uninstall_pkg
 
     printf "\nprintf 'Uninstalling ${_package}\\\n'\n\n"

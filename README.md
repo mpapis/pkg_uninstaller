@@ -40,6 +40,8 @@ List available package names (possibly filtering by [name]):
 
     pkg-list [name]
 
+Only files which no other package installed are removed, directories only when empty.
+
 Uninstall package:
 
     pkg-uninstall <name>
