@@ -57,9 +57,16 @@ __pkg_paths()
     END {exit !files}'
 }
 
+# "device:inode<tab>path" of every existing path, symlinks are not followed
+__pkg_identify()
+{
+  tr '\n' '\0' | xargs -0 /usr/bin/stat -f '%d:%i%t%N' 2>/dev/null
+  true # listed files may be gone already
+}
+
 __pkg_uninstall_pkg()
 {
-  typeset _package _other _path _work _status _alike _shared
+  typeset _package _other _path _work _status
   _package="$1"
   _status=0
   _work="$(mktemp -d "${TMPDIR:-/tmp}/pkg_uninstall.XXXXXX")" || return
@@ -77,25 +84,30 @@ __pkg_uninstall_pkg()
     done < "${_work}/packages" > "${_work}/others" &&
     [[ -z "${_other}" ]] &&
     grep -Fx -- "${_package}" "${_work}/packages" >/dev/null &&
-    : > "${_work}/alike" &&
-    awk -v alike="${_work}/alike" '
-      FILENAME == ARGV[1] {own[$0]; folded[tolower($0)]; next}
-      {if (tolower($0) in folded) print > alike; delete own[$0]}
+    : > "${_work}/aliases" &&
+    awk -v aliases="${_work}/aliases" '
+      {name = tolower($0); sub(".*/", "", name)}
+      FILENAME == ARGV[1] {own[$0]; names[name]; next}
+      {if (name in names) print > aliases; delete own[$0]}
       END {for (path in own) print path}' \
       "${_work}/own" "${_work}/others" > "${_work}/unique" &&
-    LC_ALL=C sort -r "${_work}/unique" -o "${_work}/unique"
+    # the same entry may be listed with another spelling: through a symlinked
+    # directory or in different letter case, so compare device and inode
+    /usr/bin/stat -f '%d:%i' / >/dev/null &&
+    LC_ALL=C sort -u "${_work}/aliases" -o "${_work}/aliases" &&
+    __pkg_identify < "${_work}/aliases" > "${_work}/alias_ids" &&
+    __pkg_identify < "${_work}/unique" > "${_work}/unique_ids" &&
+    awk '
+      {tab = index($0, "\t"); id = substr($0, 1, tab - 1); path = substr($0, tab + 1)}
+      FILENAME == ARGV[1] {shared[id]; next}
+      FILENAME == ARGV[2] {if (id in shared) keep[path]; next}
+      !($0 in keep)' \
+      "${_work}/alias_ids" "${_work}/unique_ids" "${_work}/unique" > "${_work}/remove" &&
+    LC_ALL=C sort -r "${_work}/remove" -o "${_work}/remove"
   then
     # reverse order: content comes before its directory
     while IFS= read -r _path
     do
-      # the filesystem decides whether a different letter case means the same file
-      _shared=
-      while IFS= read -r _alike
-      do
-        [[ "${_path}" -ef "${_alike}" ]] && _shared=1
-      done < "${_work}/alike"
-      [[ -z "${_shared}" ]] || continue
-
       if [[ -d "${_path}" && ! -L "${_path}" ]]
       then
         # directories which are not empty are kept on purpose
@@ -116,7 +128,7 @@ __pkg_uninstall_pkg()
           _status=1
         fi
       fi
-    done < "${_work}/unique"
+    done < "${_work}/remove"
     printf "\n"
     (( _status )) || pkgutil --forget "${_package}" || _status=1
   else
@@ -142,6 +154,7 @@ __pkg_build_uninstaller()
     fi
 
     __pkg_extract_function __pkg_paths
+    __pkg_extract_function __pkg_identify
     __pkg_extract_function __pkg_uninstall_pkg
 
     printf "\nprintf 'Uninstalling %%s\\\\n' %q\n\n_status=0\n" "${_package}"

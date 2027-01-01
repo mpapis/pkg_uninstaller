@@ -151,6 +151,29 @@ sudo env "PATH=$work/empty_shim:$PATH" "$repo/pkg-wrapper" before first
 check "no uninstaller after an empty package list" \
   sudo "$repo/pkg-wrapper" after first "$work/uninstall_first.sh"
 
+# a file shared through a symlinked directory
+add direct "$t/real/through_link"
+add linked "$t/linked/through_link"
+build_root direct
+build_root linked
+install_pkg linked
+sudo rm -r "$target/linked"
+install_pkg direct
+sudo ln -s real "$target/linked"
+sudo "$repo/pkg-uninstall" com.example.direct >/dev/null
+check "file shared through a symlinked directory was removed" kept "$target/real/through_link"
+
+# a dangling link listed with different letter case
+mkdir -p "root_upper/$t" "root_lower/$t"
+ln -s /nonexistent "root_upper/$t/Dangling"
+ln -s /nonexistent "root_lower/$t/dangling"
+build_root upper
+build_root lower
+install_pkg upper
+install_pkg lower
+sudo "$repo/pkg-uninstall" com.example.upper >/dev/null
+check "shared dangling link was removed" test -L "$target/dangling"
+
 # when any listing fails nothing may be removed
 add victim "$t/victim"
 build_root victim
