@@ -174,6 +174,28 @@ install_pkg lower
 sudo "$repo/pkg-uninstall" com.example.upper >/dev/null
 check "shared dangling link was removed" test -L "$target/dangling"
 
+# the same non ASCII name in composed and decomposed Unicode form
+add composed "$t/"$'caf\xc3\xa9'
+add decomposed "$t/"$'cafe\xcc\x81'
+build_root composed
+build_root decomposed
+install_pkg composed
+install_pkg decomposed
+sudo "$repo/pkg-uninstall" com.example.composed >/dev/null
+check "file shared under another Unicode form was removed" kept "$target/"$'cafe\xcc\x81'
+
+# a hard link is a separate entry, not a shared file
+add hard_one "$t/hard/one"
+add hard_two "$t/hard_other/two"
+build_root hard_one
+build_root hard_two
+install_pkg hard_one
+install_pkg hard_two
+sudo ln -f "$target/hard/one" "$target/hard_other/two"
+sudo "$repo/pkg-uninstall" com.example.hard_one >/dev/null
+check "hard linked file was not removed" gone "$target/hard/one"
+check "other hard link was removed" kept "$target/hard_other/two"
+
 # when any listing fails nothing may be removed
 add victim "$t/victim"
 build_root victim

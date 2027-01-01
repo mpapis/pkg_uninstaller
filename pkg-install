@@ -60,7 +60,20 @@ __pkg_paths()
 # "device:inode<tab>path" of every existing path, symlinks are not followed
 __pkg_identify()
 {
-  tr '\n' '\0' | xargs -0 /usr/bin/stat -f '%d:%i%t%N' 2>/dev/null
+  typeset _id _links _path _name
+  tr '\n' '\0' | xargs -0 /usr/bin/stat -f '%d:%i%t%l%t%N' 2>/dev/null |
+    while IFS=$'\t' read -r _id _links _path
+    do
+      # hard links share the inode but are separate entries, so add the
+      # directory and the name (non ASCII names may be spelled in two ways)
+      if (( _links > 1 )) && [[ ! -d "${_path}" ]]
+      then
+        _name="${_path##*/}"
+        [[ "${_name}" == *[![:ascii:]]* ]] && _name=
+        _id="${_id} $(/usr/bin/stat -L -f '%d:%i' "${_path%/*}/") $(printf '%s' "${_name}" | tr '[:upper:]' '[:lower:]')"
+      fi
+      printf '%s\t%s\n' "${_id}" "${_path}"
+    done
   true # listed files may be gone already
 }
 
@@ -85,8 +98,9 @@ __pkg_uninstall_pkg()
     [[ -z "${_other}" ]] &&
     grep -Fx -- "${_package}" "${_work}/packages" >/dev/null &&
     : > "${_work}/aliases" &&
-    awk -v aliases="${_work}/aliases" '
-      {name = tolower($0); sub(".*/", "", name)}
+    LC_ALL=C awk -v aliases="${_work}/aliases" '
+      # non ASCII names share one key, Unicode has more than one way to spell them
+      {name = tolower($0); sub(".*/", "", name); if (name ~ /[^ -~]/) name = "/"}
       FILENAME == ARGV[1] {own[$0]; names[name]; next}
       {if (name in names) print > aliases; delete own[$0]}
       END {for (path in own) print path}' \
