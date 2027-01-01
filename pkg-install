@@ -57,20 +57,33 @@ __pkg_paths()
     END {exit !files}'
 }
 
+# under which name the directory stores the path of a file with this inode
+__pkg_entry_name()
+{
+  typeset _name _names
+  _name="${1##*/}"
+  _names="$(find "${1%/*}/" -maxdepth 1 -inum "$2" | sed 's|.*/||')"
+  # stored as listed, else the only entry, else it differs in letter case
+  if grep -Fx -- "${_name}" <<< "${_names}"
+  then return
+  elif [[ "${_names}" != *$'\n'* ]]
+  then printf '%s\n' "${_names}"
+  else grep -Fix -- "${_name}" <<< "${_names}"
+  fi
+}
+
 # "device:inode<tab>path" of every existing path, symlinks are not followed
 __pkg_identify()
 {
-  typeset _id _links _path _name
+  typeset _id _links _path
   tr '\n' '\0' | xargs -0 /usr/bin/stat -f '%d:%i%t%l%t%N' 2>/dev/null |
     while IFS=$'\t' read -r _id _links _path
     do
-      # hard links share the inode but are separate entries, so add the
-      # directory and the name (non ASCII names may be spelled in two ways)
+      # hard links share the inode but are separate entries,
+      # so add the directory and the name of the entry
       if (( _links > 1 )) && [[ ! -d "${_path}" ]]
       then
-        _name="${_path##*/}"
-        [[ "${_name}" == *[![:ascii:]]* ]] && _name=
-        _id="${_id} $(/usr/bin/stat -L -f '%d:%i' "${_path%/*}/") $(printf '%s' "${_name}" | tr '[:upper:]' '[:lower:]')"
+        _id="${_id} $(/usr/bin/stat -L -f '%d:%i' "${_path%/*}/") $(__pkg_entry_name "${_path}" "${_id#*:}")"
       fi
       printf '%s\t%s\n' "${_id}" "${_path}"
     done
@@ -168,6 +181,7 @@ __pkg_build_uninstaller()
     fi
 
     __pkg_extract_function __pkg_paths
+    __pkg_extract_function __pkg_entry_name
     __pkg_extract_function __pkg_identify
     __pkg_extract_function __pkg_uninstall_pkg
 
