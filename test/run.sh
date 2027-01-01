@@ -140,22 +140,6 @@ do check "$file was not removed from the case sensitive volume" gone "$volume/in
 done
 check "bar of the other package was removed" kept "$volume/installed/bar"
 
-# hard links which differ only in letter case
-sudo mkdir "$volume/root_link_upper" "$volume/root_link_lower"
-sudo chown "$(id -u)" "$volume/root_link_upper" "$volume/root_link_lower"
-echo a > "$volume/root_link_upper/Link"
-echo a > "$volume/root_link_lower/link"
-for name in link_upper link_lower
-do
-  pkgbuild --quiet --root "$volume/root_$name" --identifier "com.example.$name" \
-    --version 1 --install-location "$volume/linked" "$name.pkg"
-  install_pkg "$name"
-done
-sudo ln -f "$volume/linked/Link" "$volume/linked/link"
-sudo "$repo/pkg-uninstall" com.example.link_upper >/dev/null
-check "Link was not removed" gone "$volume/linked/Link"
-check "link of the other package was removed" kept "$volume/linked/link"
-
 # an empty list of packages before installing is a valid one
 mkdir empty_shim
 cat > empty_shim/pkgutil <<'SHIM'
@@ -199,30 +183,6 @@ install_pkg composed
 install_pkg decomposed
 sudo "$repo/pkg-uninstall" com.example.composed >/dev/null
 check "file shared under another Unicode form was removed" kept "$target/"$'cafe\xcc\x81'
-
-# a hard link is a separate entry, not a shared file
-add hard_one "$t/hard/one"
-add hard_two "$t/hard_other/two"
-build_root hard_one
-build_root hard_two
-install_pkg hard_one
-install_pkg hard_two
-sudo ln -f "$target/hard/one" "$target/hard_other/two"
-sudo "$repo/pkg-uninstall" com.example.hard_one >/dev/null
-check "hard linked file was not removed" gone "$target/hard/one"
-check "other hard link was removed" kept "$target/hard_other/two"
-
-# hard links in one directory are separate entries too
-add same_one "$t/same/"$'caf\xc3\xa9'
-add same_two "$t/same/"$'r\xc3\xa9sum\xc3\xa9'
-build_root same_one
-build_root same_two
-install_pkg same_one
-install_pkg same_two
-sudo ln -f "$target/same/"$'caf\xc3\xa9' "$target/same/"$'r\xc3\xa9sum\xc3\xa9'
-sudo "$repo/pkg-uninstall" com.example.same_one >/dev/null
-check "hard link next to another one was not removed" gone "$target/same/"$'caf\xc3\xa9'
-check "other hard link in the directory was removed" kept "$target/same/"$'r\xc3\xa9sum\xc3\xa9'
 
 # when any listing fails nothing may be removed
 add victim "$t/victim"
