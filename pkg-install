@@ -16,15 +16,22 @@ __pkg_list()
 
 __pkg_install_before()
 {
-  __pkg_list > "${pkg_list_prefix}_before"
+  __pkg_list > "${pkg_list_prefix}_before" || {
+    rm -f "${pkg_list_prefix}_before"
+    return 1
+  }
 }
 
 __pkg_install_after()
 {
-  __pkg_list > "${pkg_list_prefix}_after"
+  if [[ ! -s "${pkg_list_prefix}_before" ]] || ! __pkg_list > "${pkg_list_prefix}_after"
+  then
+    echo "pkg_uninstaller: Can not list installed packages, no uninstaller created." >&2
+    return 1
+  fi
 
   diff --normal "${pkg_list_prefix}_before" "${pkg_list_prefix}_after" |
-    awk '/^>/{print $2}' > "${pkg_list_prefix}_new"
+    sed -n 's/^> //p' > "${pkg_list_prefix}_new"
 
   rm "${pkg_list_prefix}_before" "${pkg_list_prefix}_after"
 }
@@ -44,7 +51,7 @@ __pkg_paths()
     {
       path = "/" volume "/" location "/" $0
       gsub("//+", "/", path)
-      sub("^/(etc|tmp|var)/", "/private&", path)
+      sub("^/(etc|tmp|var)(/|$)", "/private&", path)
       print path
     }
     END {exit !files}'
@@ -69,7 +76,9 @@ __pkg_uninstall_pkg()
       [[ "${_other}" == "${_package}" ]] || __pkg_paths "${_other}" || break
     done < "${_work}/packages" > "${_work}/others" &&
     [[ -z "${_other}" ]] &&
-    awk 'FILENAME == ARGV[1] {own[$0]; next} {delete own[$0]} END {for (path in own) print path}' \
+    grep -Fx -- "${_package}" "${_work}/packages" >/dev/null &&
+    awk 'FILENAME == ARGV[1] {own[tolower($0)] = $0; next} {delete own[tolower($0)]}
+      END {for (path in own) print own[path]}' \
       "${_work}/own" "${_work}/others" > "${_work}/unique" &&
     LC_ALL=C sort -r "${_work}/unique" -o "${_work}/unique"
   then
@@ -105,7 +114,7 @@ __pkg_uninstall_pkg()
 
 __pkg_build_uninstaller()
 {
-  typeset _package _uninstaller
+  typeset _new _package _uninstaller
   _package="$( basename "$1" )"
   _uninstaller="$2"
   {
@@ -118,11 +127,14 @@ __pkg_build_uninstaller()
     __pkg_extract_function __pkg_paths
     __pkg_extract_function __pkg_uninstall_pkg
 
-    printf "\nprintf 'Uninstalling %%s\\\\n' %q\n\n" "${_package}"
+    printf "\nprintf 'Uninstalling %%s\\\\n' %q\n\n_status=0\n" "${_package}"
 
-    awk '{print "__pkg_uninstall_pkg "$1;}' < "${pkg_list_prefix}_new"
+    while IFS= read -r _new
+    do
+      printf '__pkg_uninstall_pkg %q || _status=1\n' "${_new}"
+    done < "${pkg_list_prefix}_new"
 
-    printf "\nprintf 'Uninstalled %%s\\\\n' %q\n" "${_package}"
+    printf "\n(( _status )) || printf 'Uninstalled %%s\\\\n' %q\nexit \$_status\n" "${_package}"
 
   } > "${_uninstaller}"
 
@@ -134,10 +146,10 @@ __pkg_build_uninstaller()
 
 __pkg_install_file()
 {
-  __pkg_install_before
+  __pkg_install_before || return
   installer -pkg "$1" -target /
-  __pkg_install_after
-  __pkg_build_uninstaller "$1" "$2"
+  __pkg_install_after &&
+    __pkg_build_uninstaller "$1" "$2"
 }
 
 __pkg_install_self()
@@ -191,10 +203,12 @@ case $(basename "$0") in
     __pkg_install_file "$1" "uninstall_$( basename "${1//./_}" ).sh"
     ;;
   (pkg-uninstall)
+    _status=0
     for _pkg in "$@"
     do
-      __pkg_uninstall_pkg "${_pkg}"
+      __pkg_uninstall_pkg "${_pkg}" || _status=1
     done
+    exit ${_status}
     ;;
   (pkg-wrapper)
     pkg_list_prefix="${TMPDIR}/.pkg_list_${2// /_}"
@@ -203,8 +217,8 @@ case $(basename "$0") in
         __pkg_install_before
         ;;
       (after)
-        __pkg_install_after
-        __pkg_build_uninstaller "$2" "$3"
+        __pkg_install_after &&
+          __pkg_build_uninstaller "$2" "$3"
         ;;
     esac
     ;;

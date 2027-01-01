@@ -26,5 +26,5 @@ do
 
   left=$( { find "$target/size$size" -type f 2>/dev/null || true; } | wc -l | tr -d " ")
   echo "RESULT files=$size seconds=$seconds files_left=$left"
-  [[ "$left" == 0 ]]
+  [[ "$left" == 0 ]] || exit 1 # bash 3.2 set -e ignores [[ ]]
 done

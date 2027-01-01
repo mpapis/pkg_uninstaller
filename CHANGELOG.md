@@ -9,6 +9,10 @@
   the current directory removed) while the package was forgotten.
 - A package whose identifier contains the uninstalled one no longer loses shared files.
 - The uninstaller is built correctly for package files with quotes or spaces in the name.
+- Failures are reported in the exit status of `pkg-uninstall` and generated uninstallers.
+- No uninstaller is created when installed packages can not be listed, instead of
+  one removing every package.
+- Package identifiers are escaped in generated uninstallers.
 
 ### Changed
 

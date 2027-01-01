@@ -3,6 +3,7 @@
 # Shared helpers, sourced by the test scripts.
 # Needs passwordless sudo and installs packages: run it on a throwaway machine (CI).
 set -euo pipefail
+[[ -n "${CI:-}" ]] || { echo "Installs and removes packages, refusing to run outside CI (set CI=1)."; exit 1; }
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d)"
