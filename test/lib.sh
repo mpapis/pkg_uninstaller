@@ -1,3 +1,5 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034 # variables are used by the sourcing scripts
 # Shared helpers, sourced by the test scripts.
 # Needs passwordless sudo and installs packages: run it on a throwaway machine (CI).
 set -euo pipefail

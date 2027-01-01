@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end test against the real macOS installer and pkgutil.
+# shellcheck disable=SC2317 # the predicates are called through check
 source "$(dirname "$0")/lib.sh"
 
 # add <name> <path below root_<name>>...
@@ -24,6 +25,7 @@ check()
 gone() { [[ ! -e "$1" && ! -L "$1" ]]; }
 kept() { [[ -e "$1" ]]; }
 forgotten() { ! pkgutil --pkgs | grep -x "$1" >/dev/null; }
+fails() { ! "$@"; }
 remembered() { pkgutil --pkgs | grep -x "$1" >/dev/null; }
 
 t="${target#/}"
@@ -70,7 +72,7 @@ sudo "$repo/pkg-uninstall" com.example.custom
 check "file in custom install location was not removed" gone "$target/custom/sub"
 check "custom receipt was not forgotten" forgotten com.example.custom
 
-check "unknown package did not fail" eval '! sudo "$repo/pkg-uninstall" com.example.unknown'
+check "unknown package did not fail" fails sudo "$repo/pkg-uninstall" com.example.unknown
 check "unrelated receipt was forgotten" remembered com.example.other
 
 # when any listing fails nothing may be removed
@@ -84,7 +86,7 @@ cat > shim/pkgutil <<'SHIM'
 exec /usr/sbin/pkgutil "$@"
 SHIM
 chmod +x shim/pkgutil
-check "failed listing did not fail" eval '! sudo env "PATH=$work/shim:$PATH" "$repo/pkg-uninstall" com.example.victim'
+check "failed listing did not fail" fails sudo env "PATH=$work/shim:$PATH" "$repo/pkg-uninstall" com.example.victim
 check "file removed after a failed listing" kept "$target/victim"
 check "receipt forgotten after a failed listing" remembered com.example.victim
 

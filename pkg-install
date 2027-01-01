@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 : \
-  TMPDIR:${TMPDIR:=/tmp}: \
-  pkg_list_prefix:${pkg_list_prefix:=${TMPDIR}/.pkg_list}:
+  "TMPDIR:${TMPDIR:=/tmp}": \
+  "pkg_list_prefix:${pkg_list_prefix:=${TMPDIR}/.pkg_list}":
 
 __pkg_extract_function()
 {
@@ -57,7 +57,7 @@ __pkg_uninstall_pkg()
   _status=0
   _work="$(mktemp -d "${TMPDIR:-/tmp}/pkg_uninstall.XXXXXX")" || return
 
-  printf "Uninstalling ${_package} "
+  printf 'Uninstalling %s ' "${_package}"
 
   # Ask once per package instead of once per file: list what this package
   # installed, subtract what all other packages installed.
@@ -81,11 +81,14 @@ __pkg_uninstall_pkg()
         rmdir "${_path}" 2>/dev/null # keeps directories which are not empty
       elif [[ -e "${_path}" || -L "${_path}" ]]
       then
-        rm -f "${_path}" && printf "." || {
+        if rm -f "${_path}"
+        then
+          printf "."
+        else
           printf "E"
-          printf "Can not remove ${_path}\n" >> "uninstall_${_package}.log"
+          printf 'Can not remove %s\n' "${_path}" >> "uninstall_${_package}.log"
           _status=1
-        }
+        fi
       fi
     done < "${_work}/unique"
     printf "\n"
@@ -115,18 +118,18 @@ __pkg_build_uninstaller()
     __pkg_extract_function __pkg_paths
     __pkg_extract_function __pkg_uninstall_pkg
 
-    printf "\nprintf 'Uninstalling ${_package}\\\n'\n\n"
+    printf "\nprintf 'Uninstalling %%s\\\\n' %q\n\n" "${_package}"
 
     awk '{print "__pkg_uninstall_pkg "$1;}' < "${pkg_list_prefix}_new"
 
-    printf "\nprintf 'Uninstalled ${_package}\\\n'\n"
+    printf "\nprintf 'Uninstalled %%s\\\\n' %q\n" "${_package}"
 
   } > "${_uninstaller}"
 
   chmod +x "${_uninstaller}"
   rm -f "${pkg_list_prefix}_new"
 
-  printf "pkg_uninstaller: Uninstaller saved to ${_uninstaller}\n"
+  printf 'pkg_uninstaller: Uninstaller saved to %s\n' "${_uninstaller}"
 }
 
 __pkg_install_file()
@@ -146,11 +149,12 @@ __pkg_install_self()
     else _path="/opt/pkg_uninstaller"
     fi
 
-    mkdir -p "${_path}" && printf "Installing to ${_path}\n" || { 
-      printf "Can not create ${_path}\n"
+    if ! mkdir -p "${_path}" || ! cd "${_path}"
+    then
+      printf 'Can not create %s\n' "${_path}"
       return 1
-    }
-    cd "${_path}"
+    fi
+    printf 'Installing to %s\n' "${_path}"
 
     curl -L https://github.com/mpapis/pkg_uninstaller/tarball/master -o package.tgz || {
       printf "Can not download package.\n"
@@ -165,13 +169,13 @@ __pkg_install_self()
     rm -rf package.tgz mpapis-pkg_uninstaller-*
 
     printf "Thank you for using pkg_uninstaller.\n"
-    [[ ":$PATH:" =~ ":${_path}:" ]] ||
-      printf "Now add ${_path} to your PATH.\n"
+    [[ ":$PATH:" == *":${_path}:"* ]] ||
+      printf 'Now add %s to your PATH.\n' "${_path}"
     printf " ~Michal\n"
   )
 }
 
-case $(basename $0) in
+case $(basename "$0") in
   (*sh)
     __pkg_install_self "$@"
     ;;
@@ -184,12 +188,12 @@ case $(basename $0) in
     fi
     ;;
   (pkg-install)
-    __pkg_install_file "$1" uninstall_$( basename ${1//./_} ).sh
+    __pkg_install_file "$1" "uninstall_$( basename "${1//./_}" ).sh"
     ;;
   (pkg-uninstall)
     for _pkg in "$@"
     do
-      __pkg_uninstall_pkg ${_pkg}
+      __pkg_uninstall_pkg "${_pkg}"
     done
     ;;
   (pkg-wrapper)
