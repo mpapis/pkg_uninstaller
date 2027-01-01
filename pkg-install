@@ -24,7 +24,7 @@ __pkg_install_before()
 
 __pkg_install_after()
 {
-  if [[ ! -s "${pkg_list_prefix}_before" ]] || ! __pkg_list > "${pkg_list_prefix}_after"
+  if [[ ! -f "${pkg_list_prefix}_before" ]] || ! __pkg_list > "${pkg_list_prefix}_after"
   then
     echo "pkg_uninstaller: Can not list installed packages, no uninstaller created." >&2
     return 1
@@ -59,7 +59,7 @@ __pkg_paths()
 
 __pkg_uninstall_pkg()
 {
-  typeset _package _other _path _work _status
+  typeset _package _other _path _work _status _alike _shared
   _package="$1"
   _status=0
   _work="$(mktemp -d "${TMPDIR:-/tmp}/pkg_uninstall.XXXXXX")" || return
@@ -77,17 +77,34 @@ __pkg_uninstall_pkg()
     done < "${_work}/packages" > "${_work}/others" &&
     [[ -z "${_other}" ]] &&
     grep -Fx -- "${_package}" "${_work}/packages" >/dev/null &&
-    awk 'FILENAME == ARGV[1] {own[tolower($0)] = $0; next} {delete own[tolower($0)]}
-      END {for (path in own) print own[path]}' \
+    : > "${_work}/alike" &&
+    awk -v alike="${_work}/alike" '
+      FILENAME == ARGV[1] {own[$0]; folded[tolower($0)]; next}
+      {if (tolower($0) in folded) print > alike; delete own[$0]}
+      END {for (path in own) print path}' \
       "${_work}/own" "${_work}/others" > "${_work}/unique" &&
     LC_ALL=C sort -r "${_work}/unique" -o "${_work}/unique"
   then
     # reverse order: content comes before its directory
     while IFS= read -r _path
     do
+      # the filesystem decides whether a different letter case means the same file
+      _shared=
+      while IFS= read -r _alike
+      do
+        [[ "${_path}" -ef "${_alike}" ]] && _shared=1
+      done < "${_work}/alike"
+      [[ -z "${_shared}" ]] || continue
+
       if [[ -d "${_path}" && ! -L "${_path}" ]]
       then
-        rmdir "${_path}" 2>/dev/null # keeps directories which are not empty
+        # directories which are not empty are kept on purpose
+        if ! rmdir "${_path}" 2>/dev/null && [[ -z "$(ls -A "${_path}")" ]]
+        then
+          printf "E"
+          printf 'Can not remove %s\n' "${_path}" >> "uninstall_${_package}.log"
+          _status=1
+        fi
       elif [[ -e "${_path}" || -L "${_path}" ]]
       then
         if rm -f "${_path}"

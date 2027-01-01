@@ -107,6 +107,50 @@ check "file shared through /tmp was removed" kept "$tmp/shared_tmp"
 check "stuck receipt was not forgotten" forgotten com.example.stuck
 check "via_tmp receipt was not forgotten" forgotten com.example.via_tmp
 
+# an empty directory which can not be removed keeps the receipt
+mkdir -p "root_stuck_dir/$t/stuck_dir"
+build_root stuck_dir
+install_pkg stuck_dir
+sudo chflags schg "$target/stuck_dir"
+check "directory removal failure was ignored" fails sudo "$repo/pkg-uninstall" com.example.stuck_dir
+check "receipt forgotten although the directory remains" remembered com.example.stuck_dir
+sudo chflags noschg "$target/stuck_dir"
+check "directory retry failed" sudo "$repo/pkg-uninstall" com.example.stuck_dir
+check "empty directory was not removed" gone "$target/stuck_dir"
+
+# on a case sensitive volume different letter case means different files
+hdiutil create -quiet -size 20m -fs "Case-sensitive APFS" -volname pkgcase case.dmg
+hdiutil attach -quiet case.dmg
+volume=/Volumes/pkgcase
+sudo mkdir "$volume/root_cased" "$volume/root_cased_other"
+sudo chown "$(id -u)" "$volume/root_cased" "$volume/root_cased_other"
+echo a > "$volume/root_cased/Foo"
+echo b > "$volume/root_cased/foo"
+echo c > "$volume/root_cased/Bar"
+echo d > "$volume/root_cased_other/bar"
+for name in cased cased_other
+do
+  pkgbuild --quiet --root "$volume/root_$name" --identifier "com.example.$name" \
+    --version 1 --install-location "$volume/installed" "$name.pkg"
+  install_pkg "$name"
+done
+sudo "$repo/pkg-uninstall" com.example.cased
+for file in Foo foo Bar
+do check "$file was not removed from the case sensitive volume" gone "$volume/installed/$file"
+done
+check "bar of the other package was removed" kept "$volume/installed/bar"
+
+# an empty list of packages before installing is a valid one
+mkdir empty_shim
+cat > empty_shim/pkgutil <<'SHIM'
+#!/bin/bash
+exit 0
+SHIM
+chmod +x empty_shim/pkgutil
+sudo env "PATH=$work/empty_shim:$PATH" "$repo/pkg-wrapper" before first
+check "no uninstaller after an empty package list" \
+  sudo "$repo/pkg-wrapper" after first "$work/uninstall_first.sh"
+
 # when any listing fails nothing may be removed
 add victim "$t/victim"
 build_root victim
