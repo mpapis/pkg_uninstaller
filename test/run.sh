@@ -96,10 +96,10 @@ install_pkg stuck
 install_pkg via_tmp
 sudo "$wrapper" after "it's stuck" "$work/uninstall_stuck.sh"
 
-sudo chflags uchg "$target/stuck"
+sudo chflags schg "$target/stuck"
 check "uninstaller did not fail" fails sudo ./uninstall_stuck.sh
 check "receipt forgotten although removal failed" remembered com.example.stuck
-sudo chflags nouchg "$target/stuck"
+sudo chflags noschg "$target/stuck"
 check "retry failed" sudo "$repo/pkg-uninstall" com.example.stuck
 check "file was not removed by the second run" gone "$target/stuck"
 check "file differing only in case was removed" kept "$target/case_shared"
