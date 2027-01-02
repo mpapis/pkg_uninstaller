@@ -200,6 +200,26 @@ sudo rm "$target/app/sub"
 check "retry without the link failed" sudo "$repo/pkg-uninstall" com.example.moved
 check "moved receipt was not forgotten" forgotten com.example.moved
 
+# the same for the install location, which is not in the list of files
+add relinked "file"
+build_root relinked "$target/relinked"
+install_pkg relinked
+sudo rm -r "$target/relinked"
+sudo ln -s unrelated "$target/relinked"
+check "replaced install location was ignored" fails sudo "$repo/pkg-uninstall" com.example.relinked
+check "file behind the install location link was removed" kept "$target/unrelated/file"
+check "receipt forgotten for a replaced install location" remembered com.example.relinked
+
+# a non ASCII name which is canonically the same as an ASCII one
+add greek "$t/q"$'\xcd\xbe'
+add semicolon "$t/q;"
+build_root greek
+build_root semicolon
+install_pkg greek
+install_pkg semicolon
+sudo "$repo/pkg-uninstall" com.example.greek >/dev/null
+check "file shared under an ASCII form was removed" kept "$target/q;"
+
 # when any listing fails nothing may be removed
 add victim "$t/victim"
 build_root victim
