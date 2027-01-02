@@ -65,6 +65,64 @@ __pkg_identify()
   true # listed files may be gone already
 }
 
+# Remove the listed paths, each from inside its directory: a symbolic link put
+# in the way after the checks can not redirect a relative name. Runs in a
+# subshell, as it changes the current directory.
+__pkg_remove()
+(
+  typeset _path _name _parent _here _log _status
+  _here=""
+  _status=0
+  _log="$2"
+  [[ "${_log}" == /* ]] || _log="${PWD}/${_log}"
+  # the directory on disk may differ in letter case from the listed one
+  shopt -s nocasematch
+
+  # reverse order: content comes before its directory
+  while IFS= read -r _path
+  do
+    _parent="${_path%/*}"
+    _name="./${_path##*/}"
+    if [[ "${_path%/*}" != "${_here}" ]]
+    then
+      if cd -P "${_parent:-/}" 2>/dev/null && [[ "$(pwd -P)" == "${_parent:-/}" ]]
+      then _here="${_parent}"
+      else
+        _here="-"
+        if [[ -e "${_path}" || -L "${_path}" ]]
+        then
+          printf "E"
+          printf 'Can not safely remove %s\n' "${_path}" >> "${_log}"
+          _status=1
+        fi
+        continue
+      fi
+    fi
+
+    if [[ -d "${_name}" && ! -L "${_name}" ]]
+    then
+      # directories which are not empty are kept on purpose
+      if ! rmdir "${_name}" 2>/dev/null && [[ -z "$(ls -A "${_name}")" ]]
+      then
+        printf "E"
+        printf 'Can not remove %s\n' "${_path}" >> "${_log}"
+        _status=1
+      fi
+    elif [[ -e "${_name}" || -L "${_name}" ]]
+    then
+      if rm -f "${_name}"
+      then
+        printf "."
+      else
+        printf "E"
+        printf 'Can not remove %s\n' "${_path}" >> "${_log}"
+        _status=1
+      fi
+    fi
+  done < "$1"
+  exit ${_status}
+)
+
 __pkg_uninstall_pkg()
 {
   typeset _package _other _path _work _status
@@ -131,30 +189,7 @@ __pkg_uninstall_pkg()
       "${_work}/links" "${_work}/own" "${_work}/kept" > "${_work}/remove" &&
     LC_ALL=C sort -r "${_work}/remove" -o "${_work}/remove"
   then
-    # reverse order: content comes before its directory
-    while IFS= read -r _path
-    do
-      if [[ -d "${_path}" && ! -L "${_path}" ]]
-      then
-        # directories which are not empty are kept on purpose
-        if ! rmdir "${_path}" 2>/dev/null && [[ -z "$(ls -A "${_path}")" ]]
-        then
-          printf "E"
-          printf 'Can not remove %s\n' "${_path}" >> "uninstall_${_package}.log"
-          _status=1
-        fi
-      elif [[ -e "${_path}" || -L "${_path}" ]]
-      then
-        if rm -f "${_path}"
-        then
-          printf "."
-        else
-          printf "E"
-          printf 'Can not remove %s\n' "${_path}" >> "uninstall_${_package}.log"
-          _status=1
-        fi
-      fi
-    done < "${_work}/remove"
+    __pkg_remove "${_work}/remove" "uninstall_${_package}.log" || _status=1
     if [[ -s "${_work}/skipped" ]]
     then
       printf "E"
@@ -188,6 +223,7 @@ __pkg_build_uninstaller()
 
     __pkg_extract_function __pkg_paths
     __pkg_extract_function __pkg_identify
+    __pkg_extract_function __pkg_remove
     __pkg_extract_function __pkg_uninstall_pkg
 
     printf "\nprintf 'Uninstalling %%s\\\\n' %q\n\n_status=0\n" "${_package}"

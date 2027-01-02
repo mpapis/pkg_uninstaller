@@ -220,6 +220,23 @@ install_pkg semicolon
 sudo "$repo/pkg-uninstall" com.example.greek >/dev/null
 check "file shared under an ASCII form was removed" kept "$target/q;"
 
+# a directory replaced after the checks, sort runs between them and the removal
+add raced "$t/raced/file"
+build_root raced
+install_pkg raced
+sudo touch "$target/unrelated/file"
+mkdir race_shim
+cat > race_shim/sort <<SHIM
+#!/bin/bash
+/usr/bin/sort "\$@" || exit
+[[ "\$1" != -r ]] || { rm -r "$target/raced" && ln -s unrelated "$target/raced"; }
+SHIM
+chmod +x race_shim/sort
+check "directory replaced during removal was ignored" \
+  fails sudo env "PATH=$work/race_shim:$PATH" "$repo/pkg-uninstall" com.example.raced
+check "directory was not replaced by the test" test -L "$target/raced"
+check "file behind a link created during removal was removed" kept "$target/unrelated/file"
+
 # when any listing fails nothing may be removed
 add victim "$t/victim"
 build_root victim
