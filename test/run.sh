@@ -184,6 +184,22 @@ install_pkg decomposed
 sudo "$repo/pkg-uninstall" com.example.composed >/dev/null
 check "file shared under another Unicode form was removed" kept "$target/"$'cafe\xcc\x81'
 
+# a directory replaced by a symbolic link leads to files of somebody else
+add moved "$t/app/sub/file"
+build_root moved
+install_pkg moved
+sudo rm -r "$target/app/sub"
+sudo mkdir "$target/unrelated"
+sudo touch "$target/unrelated/file"
+sudo ln -s ../unrelated "$target/app/sub"
+check "replaced directory was ignored" fails sudo "$repo/pkg-uninstall" com.example.moved
+check "file behind a symbolic link was removed" kept "$target/unrelated/file"
+check "symbolic link replacing a directory was removed" test -L "$target/app/sub"
+check "receipt forgotten although files were skipped" remembered com.example.moved
+sudo rm "$target/app/sub"
+check "retry without the link failed" sudo "$repo/pkg-uninstall" com.example.moved
+check "moved receipt was not forgotten" forgotten com.example.moved
+
 # when any listing fails nothing may be removed
 add victim "$t/victim"
 build_root victim

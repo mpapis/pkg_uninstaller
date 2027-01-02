@@ -104,7 +104,24 @@ __pkg_uninstall_pkg()
       FILENAME == ARGV[1] {shared[id]; next}
       FILENAME == ARGV[2] {if (id in shared) keep[path]; next}
       !($0 in keep)' \
-      "${_work}/alias_ids" "${_work}/unique_ids" "${_work}/unique" > "${_work}/remove" &&
+      "${_work}/alias_ids" "${_work}/unique_ids" "${_work}/unique" > "${_work}/kept" &&
+    # a listed directory which is a symbolic link now leads to files which
+    # this package did not install, keep the link and everything below it
+    while IFS= read -r _path
+    do
+      [[ ! -L "${_path}" ]] || printf '%s\n' "${_path}"
+    done < "${_work}/own" > "${_work}/links" &&
+    : > "${_work}/skipped" &&
+    LC_ALL=C awk -v skipped="${_work}/skipped" '
+      function link_above(path) {
+        while (sub("/[^/]*$", "", path)) if (path in links) return path
+        return ""
+      }
+      FILENAME == ARGV[1] {links[$0]; next}
+      FILENAME == ARGV[2] {above = link_above($0); if (above != "") replaced[above]; next}
+      $0 in replaced || link_above($0) != "" {print > skipped; next}
+      {print}' \
+      "${_work}/links" "${_work}/own" "${_work}/kept" > "${_work}/remove" &&
     LC_ALL=C sort -r "${_work}/remove" -o "${_work}/remove"
   then
     # reverse order: content comes before its directory
@@ -131,6 +148,13 @@ __pkg_uninstall_pkg()
         fi
       fi
     done < "${_work}/remove"
+    if [[ -s "${_work}/skipped" ]]
+    then
+      printf "E"
+      sed 's/^/Not removed, a directory was replaced by a symbolic link: /' \
+        "${_work}/skipped" >> "uninstall_${_package}.log"
+      _status=1
+    fi
     printf "\n"
     (( _status )) || pkgutil --forget "${_package}" || _status=1
   else

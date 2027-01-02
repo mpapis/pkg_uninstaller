@@ -55,6 +55,8 @@ Uninstall package:
 
 - Only files and links which no other installed package lists.
 - Directories only when they are empty, so files you added are kept.
+- Nothing below a directory which was replaced by a symbolic link: the package
+  stays registered until you remove the link.
 - When a file can not be removed, the package stays registered and the problem is
   written to `uninstall_<name>.log` in the current directory.
 - When installed packages can not be listed, nothing is removed.
