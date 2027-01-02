@@ -65,27 +65,44 @@ __pkg_identify()
   true # listed files may be gone already
 }
 
+# Change into the directory, never through a symbolic link.
+__pkg_enter()
+{
+  typeset _rest _id
+  cd -P "${1:-/}" 2>/dev/null || return
+  [[ "$(pwd -P)" != "${1:-/}" ]] || return 0
+  # Spelled differently on disk, or a link: walk down and compare what was
+  # entered with the entry of that name, for a link these two differ.
+  cd / || return
+  _rest="${1#/}/"
+  while [[ -n "${_rest}" ]]
+  do
+    _id="$(/usr/bin/stat -f '%d:%i' "./${_rest%%/*}" 2>/dev/null)" &&
+      cd -P "./${_rest%%/*}" 2>/dev/null &&
+      [[ "$(/usr/bin/stat -f '%d:%i' .)" == "${_id}" ]] || return
+    _rest="${_rest#*/}"
+  done
+}
+
 # Remove the listed paths, each from inside its directory: a symbolic link put
 # in the way after the checks can not redirect a relative name. Runs in a
 # subshell, as it changes the current directory.
 __pkg_remove()
 (
   typeset _path _name _parent _here _log _status
-  _here=""
+  _here="-"
   _status=0
   _log="$2"
   [[ "${_log}" == /* ]] || _log="${PWD}/${_log}"
-  # the directory on disk may differ in letter case from the listed one
-  shopt -s nocasematch
 
   # reverse order: content comes before its directory
   while IFS= read -r _path
   do
     _parent="${_path%/*}"
     _name="./${_path##*/}"
-    if [[ "${_path%/*}" != "${_here}" ]]
+    if [[ "${_parent}" != "${_here}" ]]
     then
-      if cd -P "${_parent:-/}" 2>/dev/null && [[ "$(pwd -P)" == "${_parent:-/}" ]]
+      if __pkg_enter "${_parent}"
       then _here="${_parent}"
       else
         _here="-"
@@ -223,6 +240,7 @@ __pkg_build_uninstaller()
 
     __pkg_extract_function __pkg_paths
     __pkg_extract_function __pkg_identify
+    __pkg_extract_function __pkg_enter
     __pkg_extract_function __pkg_remove
     __pkg_extract_function __pkg_uninstall_pkg
 

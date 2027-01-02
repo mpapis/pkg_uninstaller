@@ -234,8 +234,16 @@ SHIM
 chmod +x race_shim/sort
 check "directory replaced during removal was ignored" \
   fails sudo env "PATH=$work/race_shim:$PATH" "$repo/pkg-uninstall" com.example.raced
-check "directory was not replaced by the test" test -L "$target/raced"
+check "receipt forgotten after a replaced directory" remembered com.example.raced
 check "file behind a link created during removal was removed" kept "$target/unrelated/file"
+
+# a directory which exists already with a different letter case
+add recased "$t/recased/deep/file"
+build_root recased
+sudo mkdir "$target/ReCased"
+install_pkg recased
+sudo "$repo/pkg-uninstall" com.example.recased >/dev/null
+check "file below a differently spelled directory was not removed" gone "$target/recased/deep"
 
 # when any listing fails nothing may be removed
 add victim "$t/victim"
