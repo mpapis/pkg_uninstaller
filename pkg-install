@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 : \
-  TMPDIR:${TMPDIR:=/tmp}: \
-  pkg_list_prefix:${pkg_list_prefix:=${TMPDIR}/.pkg_list}:
+  "TMPDIR:${TMPDIR:=/tmp}": \
+  "pkg_list_prefix:${pkg_list_prefix:=${TMPDIR}/.pkg_list}":
 
 __pkg_extract_function()
 {
@@ -16,42 +16,234 @@ __pkg_list()
 
 __pkg_install_before()
 {
-  __pkg_list > "${pkg_list_prefix}_before"
+  __pkg_list > "${pkg_list_prefix}_before" || {
+    rm -f "${pkg_list_prefix}_before"
+    return 1
+  }
 }
 
 __pkg_install_after()
 {
-  __pkg_list > "${pkg_list_prefix}_after"
+  if [[ ! -f "${pkg_list_prefix}_before" ]] || ! __pkg_list > "${pkg_list_prefix}_after"
+  then
+    echo "pkg_uninstaller: Can not list installed packages, no uninstaller created." >&2
+    return 1
+  fi
 
   diff --normal "${pkg_list_prefix}_before" "${pkg_list_prefix}_after" |
-    awk '/^>/{print $2}' > "${pkg_list_prefix}_new"
+    sed -n 's/^> //p' > "${pkg_list_prefix}_new"
 
   rm "${pkg_list_prefix}_before" "${pkg_list_prefix}_after"
 }
 
+# Absolute paths of everything a package installed.
+__pkg_paths()
+{
+  typeset _listing
+  # the x keeps trailing empty lines, a package without files has only those
+  _listing="$(pkgutil --pkg-info "$1" --files "$1" && printf x)" || return
+  # info, empty line, files relative to the install location of the package
+  printf '%s' "${_listing%x}" | awk '
+    !files && /^volume: / {volume = substr($0, 9)}
+    !files && /^location:/ {location = substr($0, 11)}
+    !files {if ($0 == "") files = 1; next}
+    $0 == "" || $0 == "." {next}
+    {
+      path = "/" volume "/" location "/" $0
+      gsub("//+", "/", path)
+      sub("^/(etc|tmp|var)(/|$)", "/private&", path)
+      print path
+    }
+    END {exit !files}'
+}
+
+# "device:inode<tab>path" of every existing path, symlinks are not followed.
+# Hard links count as the same file: at worst a file is left, never removed.
+__pkg_identify()
+{
+  tr '\n' '\0' | xargs -0 /usr/bin/stat -f '%d:%i%t%N' 2>/dev/null
+  true # listed files may be gone already
+}
+
+# Change into the directory, never through a symbolic link.
+__pkg_enter()
+{
+  typeset _rest _id
+  cd -P "${1:-/}" 2>/dev/null || return
+  [[ "$(pwd -P)" != "${1:-/}" ]] || return 0
+  # Spelled differently on disk, or a link: walk down and compare what was
+  # entered with the entry of that name, for a link these two differ.
+  cd / || return
+  _rest="${1#/}/"
+  while [[ -n "${_rest}" ]]
+  do
+    _id="$(/usr/bin/stat -f '%d:%i' "./${_rest%%/*}" 2>/dev/null)" &&
+      cd -P "./${_rest%%/*}" 2>/dev/null &&
+      [[ "$(/usr/bin/stat -f '%d:%i' .)" == "${_id}" ]] || return
+    _rest="${_rest#*/}"
+  done
+}
+
+# Remove the listed paths, each from inside its directory: a symbolic link put
+# in the way after the checks can not redirect a relative name. Runs in a
+# subshell, as it changes the current directory.
+__pkg_remove()
+(
+  typeset _path _name _parent _here _log _status _links _unsafe
+  _links=$'\n'
+  _here="-"
+  _status=0
+  _log="$2"
+  [[ "${_log}" == /* ]] || _log="${PWD}/${_log}"
+
+  # reverse order: content comes before its directory
+  while IFS= read -r _path
+  do
+    # a link which took the place of a directory stays
+    [[ "${_links}" != *$'\n'"${_path}"$'\n'* ]] || continue
+    _parent="${_path%/*}"
+    _name="./${_path##*/}"
+    if [[ "${_parent}" != "${_here}" ]]
+    then
+      if __pkg_enter "${_parent}"
+      then _here="${_parent}"
+      else
+        _here="-"
+        # missing files are fine, unless a link hides them: it may lead nowhere
+        _unsafe=""
+        [[ ! -e "${_path}" && ! -L "${_path}" ]] || _unsafe=1
+        while [[ -n "${_parent}" ]]
+        do
+          if [[ -L "${_parent}" ]]
+          then
+            _links="${_links}${_parent}"$'\n'
+            _unsafe=1
+          fi
+          _parent="${_parent%/*}"
+        done
+        if [[ -n "${_unsafe}" ]]
+        then
+          printf "E"
+          printf 'Can not safely remove %s\n' "${_path}" >> "${_log}"
+          _status=1
+        fi
+        continue
+      fi
+    fi
+
+    if [[ -d "${_name}" && ! -L "${_name}" ]]
+    then
+      # directories which are not empty are kept on purpose
+      if ! rmdir "${_name}" 2>/dev/null && [[ -z "$(ls -A "${_name}")" ]]
+      then
+        printf "E"
+        printf 'Can not remove %s\n' "${_path}" >> "${_log}"
+        _status=1
+      fi
+    elif [[ -e "${_name}" || -L "${_name}" ]]
+    then
+      if rm -f "${_name}"
+      then
+        printf "."
+      else
+        printf "E"
+        printf 'Can not remove %s\n' "${_path}" >> "${_log}"
+        _status=1
+      fi
+    fi
+  done < "$1"
+  exit ${_status}
+)
+
 __pkg_uninstall_pkg()
 {
-  typeset _file _package
+  typeset _package _other _path _work _status
   _package="$1"
+  _status=0
+  _work="$(mktemp -d "${TMPDIR:-/tmp}/pkg_uninstall.XXXXXX")" || return
 
-  printf "Uninstalling ${_package} "
-  while read _file
-  do
-    if ! pkgutil --file-info "${_file}" | grep "^pkgid: " | grep -v "${_package}" >/dev/null
-    then
-      rm -rf "${_file}" && printf "." || {
-        printf "E"
-        printf "Can not remove ${_file}\n" >> "uninstall_${_package}.log"
+  printf 'Uninstalling %s ' "${_package}"
+
+  # Ask once per package instead of once per file: list what this package
+  # installed, subtract what all other packages installed.
+  if
+    __pkg_paths "${_package}" > "${_work}/own" &&
+    pkgutil --pkgs > "${_work}/packages" &&
+    while read -r _other
+    do
+      [[ "${_other}" == "${_package}" ]] || __pkg_paths "${_other}" || break
+    done < "${_work}/packages" > "${_work}/others" &&
+    [[ -z "${_other}" ]] &&
+    grep -Fx -- "${_package}" "${_work}/packages" >/dev/null &&
+    : > "${_work}/aliases" &&
+    LC_ALL=C awk -v aliases="${_work}/aliases" '
+      # non ASCII names share one key, Unicode has more than one way to spell
+      # them and some of those are ASCII, so they are compared with every name
+      {name = tolower($0); sub(".*/", "", name); if (name ~ /[^ -~]/) name = "/"}
+      FILENAME == ARGV[1] {own[$0]; names[name]; next}
+      {if (name == "/" || "/" in names || name in names) print > aliases; delete own[$0]}
+      END {for (path in own) print path}' \
+      "${_work}/own" "${_work}/others" > "${_work}/unique" &&
+    # the same entry may be listed with another spelling: through a symlinked
+    # directory or in different letter case, so compare device and inode
+    /usr/bin/stat -f '%d:%i' / >/dev/null &&
+    LC_ALL=C sort -u "${_work}/aliases" -o "${_work}/aliases" &&
+    __pkg_identify < "${_work}/aliases" > "${_work}/alias_ids" &&
+    __pkg_identify < "${_work}/unique" > "${_work}/unique_ids" &&
+    awk '
+      {tab = index($0, "\t"); id = substr($0, 1, tab - 1); path = substr($0, tab + 1)}
+      FILENAME == ARGV[1] {shared[id]; next}
+      FILENAME == ARGV[2] {if (id in shared) keep[path]; next}
+      !($0 in keep)' \
+      "${_work}/alias_ids" "${_work}/unique_ids" "${_work}/unique" > "${_work}/kept" &&
+    # a directory which is a symbolic link may lead to files which this package
+    # did not install, keep the link and everything below it. That includes the
+    # install location and its parents, which are not listed.
+    awk '{
+      print
+      path = $0
+      while (sub("/[^/]*$", "", path) && path != "" && !(path in seen)) {seen[path]; print path}
+    }' "${_work}/own" > "${_work}/parents" &&
+    while IFS= read -r _path
+    do
+      [[ ! -L "${_path}" ]] || printf '%s\n' "${_path}"
+    done < "${_work}/parents" > "${_work}/links" &&
+    : > "${_work}/skipped" &&
+    LC_ALL=C awk -v skipped="${_work}/skipped" '
+      function link_above(path) {
+        while (sub("/[^/]*$", "", path)) if (path in links) return path
+        return ""
       }
+      FILENAME == ARGV[1] {links[$0]; next}
+      FILENAME == ARGV[2] {above = link_above($0); if (above != "") replaced[above]; next}
+      $0 in replaced || link_above($0) != "" {print > skipped; next}
+      {print}' \
+      "${_work}/links" "${_work}/own" "${_work}/kept" > "${_work}/remove" &&
+    LC_ALL=C sort -r "${_work}/remove" -o "${_work}/remove"
+  then
+    __pkg_remove "${_work}/remove" "uninstall_${_package}.log" || _status=1
+    if [[ -s "${_work}/skipped" ]]
+    then
+      printf "E"
+      sed 's/^/Not removed, behind a symbolic link: /' \
+        "${_work}/skipped" >> "uninstall_${_package}.log"
+      _status=1
     fi
-  done < <(pkgutil --files "${_package}")
-  printf "\n"
-  pkgutil --forget "${_package}"
+    printf "\n"
+    (( _status )) || pkgutil --forget "${_package}" || _status=1
+  else
+    printf "\nCan not list package files, nothing removed.\n"
+    _status=1
+  fi
+
+  rm -f "${_work}"/*
+  rmdir "${_work}"
+  return ${_status}
 }
 
 __pkg_build_uninstaller()
 {
-  typeset _package _uninstaller
+  typeset _new _package _uninstaller
   _package="$( basename "$1" )"
   _uninstaller="$2"
   {
@@ -61,28 +253,35 @@ __pkg_build_uninstaller()
     then printf "if (( UID )) ; then printf \"pkg_uninstaller: Must be run as root to uninstall this package.\\\n\"; exit 1; fi\n\n";
     fi
 
+    __pkg_extract_function __pkg_paths
+    __pkg_extract_function __pkg_identify
+    __pkg_extract_function __pkg_enter
+    __pkg_extract_function __pkg_remove
     __pkg_extract_function __pkg_uninstall_pkg
 
-    printf "\nprintf 'Uninstalling ${_package}\\\n'\n\n"
+    printf "\nprintf 'Uninstalling %%s\\\\n' %q\n\n_status=0\n" "${_package}"
 
-    awk '{print "__pkg_uninstall_pkg "$1;}' < "${pkg_list_prefix}_new"
+    while IFS= read -r _new
+    do
+      printf '__pkg_uninstall_pkg %q || _status=1\n' "${_new}"
+    done < "${pkg_list_prefix}_new"
 
-    printf "\nprintf 'Uninstalled ${_package}\\\n'\n"
+    printf "\n(( _status )) || printf 'Uninstalled %%s\\\\n' %q\nexit \$_status\n" "${_package}"
 
   } > "${_uninstaller}"
 
   chmod +x "${_uninstaller}"
   rm -f "${pkg_list_prefix}_new"
 
-  printf "pkg_uninstaller: Uninstaller saved to ${_uninstaller}\n"
+  printf 'pkg_uninstaller: Uninstaller saved to %s\n' "${_uninstaller}"
 }
 
 __pkg_install_file()
 {
-  __pkg_install_before
+  __pkg_install_before || return
   installer -pkg "$1" -target /
-  __pkg_install_after
-  __pkg_build_uninstaller "$1" "$2"
+  __pkg_install_after &&
+    __pkg_build_uninstaller "$1" "$2"
 }
 
 __pkg_install_self()
@@ -94,11 +293,12 @@ __pkg_install_self()
     else _path="/opt/pkg_uninstaller"
     fi
 
-    mkdir -p "${_path}" && printf "Installing to ${_path}\n" || { 
-      printf "Can not create ${_path}\n"
+    if ! mkdir -p "${_path}" || ! cd "${_path}"
+    then
+      printf 'Can not create %s\n' "${_path}"
       return 1
-    }
-    cd "${_path}"
+    fi
+    printf 'Installing to %s\n' "${_path}"
 
     curl -L https://github.com/mpapis/pkg_uninstaller/tarball/master -o package.tgz || {
       printf "Can not download package.\n"
@@ -113,13 +313,13 @@ __pkg_install_self()
     rm -rf package.tgz mpapis-pkg_uninstaller-*
 
     printf "Thank you for using pkg_uninstaller.\n"
-    [[ ":$PATH:" =~ ":${_path}:" ]] ||
-      printf "Now add ${_path} to your PATH.\n"
+    [[ ":$PATH:" == *":${_path}:"* ]] ||
+      printf 'Now add %s to your PATH.\n' "${_path}"
     printf " ~Michal\n"
   )
 }
 
-case $(basename $0) in
+case $(basename "$0") in
   (*sh)
     __pkg_install_self "$@"
     ;;
@@ -132,13 +332,15 @@ case $(basename $0) in
     fi
     ;;
   (pkg-install)
-    __pkg_install_file "$1" uninstall_$( basename ${1//./_} ).sh
+    __pkg_install_file "$1" "uninstall_$( basename "${1//./_}" ).sh"
     ;;
   (pkg-uninstall)
+    _status=0
     for _pkg in "$@"
     do
-      __pkg_uninstall_pkg ${_pkg}
+      __pkg_uninstall_pkg "${_pkg}" || _status=1
     done
+    exit ${_status}
     ;;
   (pkg-wrapper)
     pkg_list_prefix="${TMPDIR}/.pkg_list_${2// /_}"
@@ -147,8 +349,8 @@ case $(basename $0) in
         __pkg_install_before
         ;;
       (after)
-        __pkg_install_after
-        __pkg_build_uninstaller "$2" "$3"
+        __pkg_install_after &&
+          __pkg_build_uninstaller "$2" "$3"
         ;;
     esac
     ;;
