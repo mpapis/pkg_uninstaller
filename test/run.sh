@@ -237,6 +237,17 @@ check "directory replaced during removal was ignored" \
 check "receipt forgotten after a replaced directory" remembered com.example.raced
 check "file behind a link created during removal was removed" kept "$target/unrelated/file"
 
+# the same with a link which leads nowhere
+sudo rm "$target/raced"
+sudo "$repo/pkg-uninstall" com.example.raced >/dev/null
+install_pkg raced
+sed 's/ln -s unrelated/ln -s nowhere/' race_shim/sort > race_shim/sort.new
+cat race_shim/sort.new > race_shim/sort
+check "dangling link created during removal was ignored" \
+  fails sudo env "PATH=$work/race_shim:$PATH" "$repo/pkg-uninstall" com.example.raced
+check "dangling link was removed" test -L "$target/raced"
+check "receipt forgotten after a dangling link" remembered com.example.raced
+
 # a directory which exists already with a different letter case
 add recased "$t/recased/deep/file"
 build_root recased

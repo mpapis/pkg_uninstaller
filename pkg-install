@@ -89,7 +89,8 @@ __pkg_enter()
 # subshell, as it changes the current directory.
 __pkg_remove()
 (
-  typeset _path _name _parent _here _log _status
+  typeset _path _name _parent _here _log _status _links _unsafe
+  _links=$'\n'
   _here="-"
   _status=0
   _log="$2"
@@ -98,6 +99,8 @@ __pkg_remove()
   # reverse order: content comes before its directory
   while IFS= read -r _path
   do
+    # a link which took the place of a directory stays
+    [[ "${_links}" != *$'\n'"${_path}"$'\n'* ]] || continue
     _parent="${_path%/*}"
     _name="./${_path##*/}"
     if [[ "${_parent}" != "${_here}" ]]
@@ -106,7 +109,19 @@ __pkg_remove()
       then _here="${_parent}"
       else
         _here="-"
-        if [[ -e "${_path}" || -L "${_path}" ]]
+        # missing files are fine, unless a link hides them: it may lead nowhere
+        _unsafe=""
+        [[ ! -e "${_path}" && ! -L "${_path}" ]] || _unsafe=1
+        while [[ -n "${_parent}" ]]
+        do
+          if [[ -L "${_parent}" ]]
+          then
+            _links="${_links}${_parent}"$'\n'
+            _unsafe=1
+          fi
+          _parent="${_parent%/*}"
+        done
+        if [[ -n "${_unsafe}" ]]
         then
           printf "E"
           printf 'Can not safely remove %s\n' "${_path}" >> "${_log}"
